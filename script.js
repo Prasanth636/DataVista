@@ -17,6 +17,7 @@ const state = {
   labelColumn: '',
   chartColumn: '',
   chartType: 'bar',
+  chartAgg: 'sum',
   sortColumn: null,
   sortDirection: 'asc',
   currentPage: 1,
@@ -112,11 +113,30 @@ function parseDateInputBoundary(yyyyMmDd, isEndOfDay){
 /* ---------------- Toasts & Loading ---------------- */
 function showToast(message, type = 'info'){
   const container = document.getElementById('toastContainer');
+  const icons = { success: '✓', error: '!', info: 'ℹ' };
   const toast = document.createElement('div');
   toast.className = `toast ${type}`;
-  toast.textContent = message;
+  toast.setAttribute('role', 'status');
+  toast.title = 'Click to dismiss';
+
+  const iconEl = document.createElement('span');
+  iconEl.className = 'toast-icon';
+  iconEl.textContent = icons[type] || icons.info;
+
+  const textEl = document.createElement('span');
+  textEl.textContent = message;
+
+  toast.appendChild(iconEl);
+  toast.appendChild(textEl);
   container.appendChild(toast);
-  setTimeout(() => toast.remove(), 4500);
+
+  const dismiss = () => {
+    if(toast.classList.contains('toast-exit')) return;
+    toast.classList.add('toast-exit');
+    setTimeout(() => toast.remove(), 250);
+  };
+  toast.addEventListener('click', dismiss);
+  setTimeout(dismiss, 4500);
 }
 
 function showLoading(text){
@@ -189,9 +209,11 @@ function detectLabelColumn(headers, numericHeaders, dateColumn){
 
 function detectDefaultChartColumn(numericHeaders){
   if(numericHeaders.length === 0) return '';
-  // Prefer a real metric (sales/profit/amount/etc.) over an ID-like or row-index column
-  const preferred = numericHeaders.find(h => /sales|revenue|profit|amount|price|qty|quantity|total|value|score/i.test(h));
-  if(preferred) return preferred;
+  // Prefer primary business metrics over price/quantity/ID columns
+  const primary = numericHeaders.find(h => /sales|revenue|profit|amount|total/i.test(h));
+  if(primary) return primary;
+  const secondary = numericHeaders.find(h => /price|qty|quantity|value|score/i.test(h));
+  if(secondary) return secondary;
   const nonId = numericHeaders.find(h => !/(^id$|_id$|id$|row|index)/i.test(h));
   return nonId || numericHeaders[0];
 }
@@ -264,7 +286,9 @@ function loadDataset(data, headers, fileName){
   state.labelColumn = detectLabelColumn(headers, state.numericHeaders, state.dateColumn);
   state.chartColumn = detectDefaultChartColumn(state.numericHeaders);
   state.chartType = 'bar';
+  state.chartAgg = 'sum';
   document.getElementById('chartType').value = 'bar';
+  document.getElementById('chartAgg').value = 'sum';
   state.sortColumn = null;
   state.sortDirection = 'asc';
   state.currentPage = 1;
@@ -276,11 +300,12 @@ function loadDataset(data, headers, fileName){
   state.reportsGenerated = 0;
 
   document.getElementById('fileNameLabel').textContent = `Loaded: ${fileName} (${data.length.toLocaleString()} rows)`;
-  setText('rows', data.length.toLocaleString());
-  setText('columns', headers.length);
+  document.getElementById('clearDatasetBtn').classList.remove('hidden');
+  setStatAnimated('rows', data.length.toLocaleString());
+  setStatAnimated('columns', headers.length);
   setText('reports', '0');
 
-  enableControls();
+  setControlsDisabled(false);
   populateColumnSelects();
   buildFilterUI();
   recomputePipeline();
@@ -288,10 +313,78 @@ function loadDataset(data, headers, fileName){
   showToast(`Loaded ${data.length.toLocaleString()} rows successfully.`, 'success');
 }
 
-function enableControls(){
-  ['tableSearch','rowsPerPage','downloadCsvBtn','downloadCsvBtn2','labelColumn','chartType','downloadChartBtn','downloadChartBtn2','downloadPdfBtn']
-    .forEach(id => { const el = document.getElementById(id); if(el) el.disabled = false; });
-  document.getElementById('chartColumn').disabled = state.numericHeaders.length === 0;
+function clearDataset(){
+  state.data = [];
+  state.headers = [];
+  state.filteredData = [];
+  state.sortedData = [];
+  state.numericHeaders = [];
+  state.categoricalHeaders = [];
+  state.dateColumn = null;
+  state.labelColumn = '';
+  state.chartColumn = '';
+  state.chartType = 'bar';
+  state.chartAgg = 'sum';
+  state.sortColumn = null;
+  state.sortDirection = 'asc';
+  state.currentPage = 1;
+  state.searchTerm = '';
+  state.columnFilters = {};
+  state.dateFilter = { from: null, to: null };
+  state.reportsGenerated = 0;
+
+  document.getElementById('fileNameLabel').textContent = '';
+  document.getElementById('clearDatasetBtn').classList.add('hidden');
+  document.getElementById('tableSearch').value = '';
+  document.getElementById('filterContainer').innerHTML = '';
+  document.getElementById('labelColumn').innerHTML = '';
+  document.getElementById('chartColumn').innerHTML = '';
+  document.getElementById('chartType').value = 'bar';
+  document.getElementById('chartAgg').value = 'sum';
+  setText('rows', '0');
+  setText('columns', '0');
+  setText('charts', '0');
+  setText('reports', '0');
+
+  setControlsDisabled(true);
+  renderTable();
+  updateAnalytics();
+  updateChart();
+  updateAiSummary();
+  showToast('Workspace cleared.', 'info');
+}
+
+function setControlsDisabled(disabled){
+  ['tableSearch','rowsPerPage','downloadCsvBtn','downloadCsvBtn2','labelColumn','chartType','chartAgg','downloadChartBtn','downloadChartBtn2','downloadPdfBtn']
+    .forEach(id => { const el = document.getElementById(id); if(el) el.disabled = disabled; });
+  document.getElementById('chartColumn').disabled = disabled || state.numericHeaders.length === 0;
+}
+
+const SAMPLE_DATASET_CSV = [
+  'OrderDate,Product,Category,Region,Price,Quantity,Sales,Profit',
+  '2026-08-01,AeroBook Pro 15,Electronics,North,"$1,250",4,"$5,000","$1,120"',
+  '2026-08-02,ErgoMesh Chair,Furniture,West,$320,6,"$1,920",$480',
+  '2026-08-03,Lumina 4K Monitor,Electronics,East,$490,5,"$2,450",$610',
+  '2026-08-04,Standing Desk Oak,Furniture,South,$680,3,"$2,040",$510',
+  '2026-08-05,Arc Wireless Mouse,Electronics,North,$65,18,"$1,170",$420',
+  '2026-08-06,Thermal Paper Pack,Office Supplies,East,$28,25,$700,$245',
+  '2026-08-07,MechKey Tactile,Electronics,West,$145,9,"$1,305",$390',
+  '2026-08-08,Executive Filing Unit,Furniture,North,$410,4,"$1,640",$360',
+  '2026-08-09,Gel Pen Box (50ct),Office Supplies,South,$22,30,$660,$260',
+  '2026-08-10,NoiseCancel Buds,Electronics,East,$210,7,"$1,470",$440',
+  '2026-08-11,Bamboo Desk Organizer,Office Supplies,West,$42,14,$588,$210',
+  '2026-08-12,Studio Acoustic Panel,Furniture,South,$185,8,"$1,480",$370'
+].join('\n');
+
+function loadSampleDataset(){
+  if(typeof Papa === 'undefined'){
+    showToast('CSV parser library failed to load. Please refresh and try again.', 'error');
+    return;
+  }
+  const results = Papa.parse(SAMPLE_DATASET_CSV, { header: true, skipEmptyLines: 'greedy' });
+  const headers = (results.meta.fields || []).filter(Boolean);
+  loadDataset(results.data, headers, 'sample-sales-2026.csv');
+  document.getElementById('dashboard').scrollIntoView({ behavior: 'smooth' });
 }
 
 function populateColumnSelects(){
@@ -421,12 +514,64 @@ function applySort(){
 }
 
 /* ---------------- Table ---------------- */
+function setStatAnimated(id, value){
+  const el = document.getElementById(id);
+  if(!el) return;
+  const changed = el.textContent !== String(value);
+  el.textContent = value;
+  if(changed){
+    const card = el.closest('.stat');
+    if(card){
+      card.classList.remove('stat-updated');
+      void card.offsetWidth;
+      card.classList.add('stat-updated');
+    }
+  }
+}
+
+function updateFilterStatusBar(){
+  const bar = document.getElementById('filterStatusBar');
+  const badge = document.getElementById('rowCountBadge');
+  const resetBtn = document.getElementById('resetFiltersBtn');
+  if(!bar || !badge || !resetBtn) return;
+
+  if(state.data.length === 0){
+    bar.classList.add('hidden');
+    return;
+  }
+
+  bar.classList.remove('hidden');
+  badge.textContent = state.filteredData.length === state.data.length
+    ? `Showing all ${state.data.length.toLocaleString()} rows`
+    : `Showing ${state.filteredData.length.toLocaleString()} of ${state.data.length.toLocaleString()} rows`;
+
+  const hasFilters = Boolean(state.searchTerm) ||
+    Boolean(state.sortColumn) ||
+    Boolean(state.dateFilter.from || state.dateFilter.to) ||
+    Object.values(state.columnFilters).some(v => v && v !== '__all__');
+  resetBtn.classList.toggle('hidden', !hasFilters);
+}
+
+function resetFiltersAndSort(){
+  state.searchTerm = '';
+  state.columnFilters = {};
+  state.dateFilter = { from: null, to: null };
+  state.sortColumn = null;
+  state.sortDirection = 'asc';
+  document.getElementById('tableSearch').value = '';
+  document.querySelectorAll('#filterContainer select').forEach(s => { s.value = '__all__'; });
+  document.querySelectorAll('#filterContainer input[type="date"]').forEach(i => { i.value = ''; });
+  recomputePipeline();
+}
+
 function renderTable(){
   const table = document.getElementById('dataTable');
   const emptyState = document.getElementById('previewEmptyState');
   const pagination = document.getElementById('pagination');
   const theadRow = document.getElementById('tableHeadRow');
   const tbody = document.getElementById('tableBody');
+
+  updateFilterStatusBar();
 
   if(state.filteredData.length === 0){
     table.classList.add('hidden');
@@ -447,8 +592,8 @@ function renderTable(){
     const ariaSort = isSorted ? (state.sortDirection === 'asc' ? 'ascending' : 'descending') : 'none';
     const arrow = isSorted
       ? `<span class="sort-arrow">${state.sortDirection === 'asc' ? '▲' : '▼'}</span>`
-      : '';
-    return `<th data-col="${escapeHtml(h)}" scope="col" aria-sort="${ariaSort}" title="Click to sort by ${escapeHtml(h)}">${escapeHtml(h)}${arrow}</th>`;
+      : `<span class="sort-arrow muted">⇅</span>`;
+    return `<th data-col="${escapeHtml(h)}" scope="col" tabindex="0" aria-sort="${ariaSort}" title="Click to sort by ${escapeHtml(h)}">${escapeHtml(h)}${arrow}</th>`;
   }).join('');
 
   const totalRows = state.sortedData.length;
@@ -522,8 +667,14 @@ function computeDatasetWideStats(data){
 
 function updateAnalytics(){
   const wide = computeDatasetWideStats(state.filteredData);
-  setText('numericColumns', wide.numericColumns);
-  setText('missingValues', wide.missingValues.toLocaleString());
+  setStatAnimated('numericColumns', wide.numericColumns);
+  setStatAnimated('missingValues', wide.missingValues.toLocaleString());
+
+  const badge = document.getElementById('analyticsColumnBadge');
+  if(badge){
+    badge.classList.toggle('hidden', !state.chartColumn);
+    if(state.chartColumn) badge.textContent = `Column: ${state.chartColumn}`;
+  }
 
   const fields = ['mean','median','mode','min','max','range','sum','sampleCount','stddev','variance','uniqueValues'];
 
@@ -538,21 +689,21 @@ function updateAnalytics(){
     return;
   }
 
-  setText('mean', formatNumber(stats.mean));
-  setText('median', formatNumber(stats.median));
-  setText('mode', stats.modeDisplay);
-  setText('min', formatNumber(stats.min));
-  setText('max', formatNumber(stats.max));
-  setText('range', formatNumber(stats.range));
-  setText('sum', formatNumber(stats.sum));
-  setText('sampleCount', stats.count.toLocaleString());
-  setText('stddev', formatNumber(stats.stddev));
-  setText('variance', formatNumber(stats.variance));
-  setText('uniqueValues', stats.uniqueValues.toLocaleString());
+  setStatAnimated('mean', formatNumber(stats.mean));
+  setStatAnimated('median', formatNumber(stats.median));
+  setStatAnimated('mode', stats.modeDisplay);
+  setStatAnimated('min', formatNumber(stats.min));
+  setStatAnimated('max', formatNumber(stats.max));
+  setStatAnimated('range', formatNumber(stats.range));
+  setStatAnimated('sum', formatNumber(stats.sum));
+  setStatAnimated('sampleCount', stats.count.toLocaleString());
+  setStatAnimated('stddev', formatNumber(stats.stddev));
+  setStatAnimated('variance', formatNumber(stats.variance));
+  setStatAnimated('uniqueValues', stats.uniqueValues.toLocaleString());
 }
 
 /* ---------------- Chart ---------------- */
-function getChartSeries(type, labelCol, chartCol){
+function getChartSeries(type, labelCol, chartCol, aggMode = 'sum'){
   const rows = state.filteredData;
   if(type === 'scatter'){
     const sampled = rows.length <= 150 ? rows : rows.filter((_, i) => i % Math.ceil(rows.length / 150) === 0);
@@ -564,34 +715,38 @@ function getChartSeries(type, labelCol, chartCol){
     };
   }
 
-  // Group and sum duplicate labels when labelCol is categorical/repeated
-  const grouped = new Map();
-  let hasNumericValues = false;
-  rows.forEach((r, i) => {
-    const rawLabel = labelCol ? r[labelCol] : `Row ${i + 1}`;
-    const label = (rawLabel === '' || rawLabel == null) ? `Row ${i + 1}` : String(rawLabel);
-    const val = parseNumericValue(r[chartCol]);
-    if(val !== null) hasNumericValues = true;
-    const entry = grouped.get(label) || { sum: 0, count: 0 };
-    if(val !== null){
-      entry.sum += val;
-      entry.count++;
-    }
-    grouped.set(label, entry);
-  });
-
-  if(grouped.size < rows.length && grouped.size <= 50 && hasNumericValues){
-    const labels = Array.from(grouped.keys());
-    const values = labels.map(k => {
-      const e = grouped.get(k);
-      return e.count > 0 ? e.sum : null;
+  // Group and aggregate duplicate labels unless Raw Rows mode is selected
+  if(aggMode !== 'raw'){
+    const grouped = new Map();
+    let hasNumericValues = false;
+    rows.forEach((r, i) => {
+      const rawLabel = labelCol ? r[labelCol] : `Row ${i + 1}`;
+      const label = (rawLabel === '' || rawLabel == null) ? `Row ${i + 1}` : String(rawLabel);
+      const val = parseNumericValue(r[chartCol]);
+      if(val !== null) hasNumericValues = true;
+      const entry = grouped.get(label) || { sum: 0, count: 0 };
+      if(val !== null){
+        entry.sum += val;
+        entry.count++;
+      }
+      grouped.set(label, entry);
     });
-    return {
-      rows,
-      labels,
-      values,
-      note: `Aggregated (summed) across ${labels.length} unique "${labelCol || 'Row'}" groups from ${rows.length.toLocaleString()} rows.`
-    };
+
+    if(grouped.size < rows.length && grouped.size <= 50 && hasNumericValues){
+      const labels = Array.from(grouped.keys());
+      const values = labels.map(k => {
+        const e = grouped.get(k);
+        if(e.count === 0) return null;
+        return aggMode === 'avg' ? e.sum / e.count : e.sum;
+      });
+      const verb = aggMode === 'avg' ? 'averaged' : 'summed';
+      return {
+        rows,
+        labels,
+        values,
+        note: `Aggregated (${verb}) across ${labels.length} unique "${labelCol || 'Row'}" groups from ${rows.length.toLocaleString()} rows.`
+      };
+    }
   }
 
   if(rows.length <= 50){
@@ -652,6 +807,7 @@ function buildChartConfig(type, labels, values, rows, labelCol){
       backgroundColor: isCircular ? sliceColors : (isRadar ? 'rgba(139,92,246,0.28)' : palette[0]),
       borderColor: isRadar ? palette[1] : (type === 'line' ? palette[0] : surfaceBorder),
       borderWidth: isRadar ? 2 : (isCircular ? 2 : 1),
+      borderRadius: actualType === 'bar' ? 6 : 0,
       fill: (type === 'line' || isRadar),
       spanGaps: type === 'line',
       tension: 0.35,
@@ -694,10 +850,20 @@ function buildChartConfig(type, labels, values, rows, labelCol){
       responsive: true,
       maintainAspectRatio: false,
       indexAxis: isHBar ? 'y' : 'x',
+      animation: { duration: 420, easing: 'easeOutQuart' },
       plugins: {
         legend: {
           display: isCircular || isRadar,
           labels: { color: tickColor }
+        },
+        tooltip: {
+          backgroundColor: isLight ? '#0F172A' : '#1E293B',
+          titleColor: '#F8FAFC',
+          bodyColor: '#E2E8F0',
+          borderColor: 'rgba(56,189,248,0.35)',
+          borderWidth: 1,
+          padding: 10,
+          cornerRadius: 8
         }
       },
       scales
@@ -733,7 +899,7 @@ function updateChart(){
   canvas.classList.remove('hidden');
   emptyState.classList.add('hidden');
 
-  const { rows, labels, values, note } = getChartSeries(state.chartType, state.labelColumn, state.chartColumn);
+  const { rows, labels, values, note } = getChartSeries(state.chartType, state.labelColumn, state.chartColumn, state.chartAgg);
   sampleNote.classList.toggle('hidden', !note);
   if(note) sampleNote.textContent = note;
 
@@ -932,12 +1098,79 @@ function downloadPdfReport(){
    already parsed by the time this file runs — no need to wait for
    DOMContentLoaded, and waiting on it is a common source of "nothing
    happens" bugs if that event fires before this listener attaches. */
+function toggleColumnSort(col){
+  if(!col) return;
+  if(state.sortColumn === col){
+    if(state.sortDirection === 'asc'){
+      state.sortDirection = 'desc';
+    } else {
+      state.sortColumn = null;
+      state.sortDirection = 'asc';
+    }
+  } else {
+    state.sortColumn = col;
+    state.sortDirection = 'asc';
+  }
+  applySort();
+  state.currentPage = 1;
+  renderTable();
+}
+
+function initNavigationUX(){
+  const navLinksEl = document.getElementById('navLinks');
+  const menuToggle = document.getElementById('menuToggle');
+  const links = Array.from(document.querySelectorAll('#navLinks a'));
+
+  const setMenuOpen = open => {
+    navLinksEl.classList.toggle('nav-open', open);
+    menuToggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+  };
+
+  menuToggle.addEventListener('click', () => {
+    setMenuOpen(!navLinksEl.classList.contains('nav-open'));
+  });
+
+  links.forEach(a => {
+    a.addEventListener('click', () => setMenuOpen(false));
+  });
+
+  document.addEventListener('keydown', e => {
+    if(e.key === 'Escape') setMenuOpen(false);
+  });
+
+  if('IntersectionObserver' in window){
+    const sections = links
+      .map(a => document.querySelector(a.getAttribute('href')))
+      .filter(Boolean);
+    const observer = new IntersectionObserver(entries => {
+      entries.forEach(entry => {
+        if(!entry.isIntersecting) return;
+        const id = entry.target.getAttribute('id');
+        links.forEach(a => a.classList.toggle('active', a.getAttribute('href') === `#${id}`));
+      });
+    }, { rootMargin: '-35% 0px -55% 0px' });
+    sections.forEach(sec => observer.observe(sec));
+  }
+
+  const scrollTopBtn = document.getElementById('scrollTopBtn');
+  window.addEventListener('scroll', () => {
+    scrollTopBtn.classList.toggle('hidden', window.scrollY < 420);
+  }, { passive: true });
+  scrollTopBtn.addEventListener('click', () => {
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  });
+}
+
 function initApp(){
   initTheme();
+  initNavigationUX();
 
   const csvFile = document.getElementById('csvFile');
 
   document.getElementById('uploadBtn').addEventListener('click', () => csvFile.click());
+  document.getElementById('loadSampleBtn').addEventListener('click', loadSampleDataset);
+  document.getElementById('clearDatasetBtn').addEventListener('click', clearDataset);
+  document.getElementById('resetFiltersBtn').addEventListener('click', resetFiltersAndSort);
   document.getElementById('scrollDashboardBtn').addEventListener('click', () => {
     document.getElementById('dashboard').scrollIntoView({ behavior: 'smooth' });
   });
@@ -946,16 +1179,29 @@ function initApp(){
   csvFile.addEventListener('change', function(){ handleFile(this.files[0]); });
 
   const hero = document.querySelector('.hero');
-  document.addEventListener('dragover', e => {
-    e.preventDefault();
-    hero.classList.add('drag-active');
+  const dropOverlay = document.getElementById('dropOverlay');
+  let dragDepth = 0;
+
+  document.addEventListener('dragenter', e => {
+    if(e.dataTransfer && Array.from(e.dataTransfer.types || []).includes('Files')){
+      dragDepth++;
+      hero.classList.add('drag-active');
+      dropOverlay.classList.remove('hidden');
+    }
   });
-  document.addEventListener('dragleave', e => {
-    if(!e.relatedTarget) hero.classList.remove('drag-active');
+  document.addEventListener('dragover', e => e.preventDefault());
+  document.addEventListener('dragleave', () => {
+    dragDepth = Math.max(0, dragDepth - 1);
+    if(dragDepth === 0){
+      hero.classList.remove('drag-active');
+      dropOverlay.classList.add('hidden');
+    }
   });
   document.addEventListener('drop', e => {
     e.preventDefault();
+    dragDepth = 0;
     hero.classList.remove('drag-active');
+    dropOverlay.classList.add('hidden');
     if(e.dataTransfer.files && e.dataTransfer.files[0]) handleFile(e.dataTransfer.files[0]);
   });
 
@@ -981,19 +1227,18 @@ function initApp(){
     state.currentPage++; renderTable();
   });
 
-  document.getElementById('tableHeadRow').addEventListener('click', e => {
+  const theadRow = document.getElementById('tableHeadRow');
+  theadRow.addEventListener('click', e => {
     const th = e.target.closest('th');
-    if(!th) return;
-    const col = th.dataset.col;
-    if(state.sortColumn === col){
-      state.sortDirection = state.sortDirection === 'asc' ? 'desc' : 'asc';
-    } else {
-      state.sortColumn = col;
-      state.sortDirection = 'asc';
+    if(th) toggleColumnSort(th.dataset.col);
+  });
+  theadRow.addEventListener('keydown', e => {
+    if(e.key !== 'Enter' && e.key !== ' ') return;
+    const th = e.target.closest('th');
+    if(th){
+      e.preventDefault();
+      toggleColumnSort(th.dataset.col);
     }
-    applySort();
-    state.currentPage = 1;
-    renderTable();
   });
 
   document.getElementById('labelColumn').addEventListener('change', function(){
@@ -1005,10 +1250,16 @@ function initApp(){
     state.chartColumn = this.value;
     updateAnalytics();
     updateChart();
+    updateAiSummary();
   });
 
   document.getElementById('chartType').addEventListener('change', function(){
     state.chartType = this.value;
+    updateChart();
+  });
+
+  document.getElementById('chartAgg').addEventListener('change', function(){
+    state.chartAgg = this.value;
     updateChart();
   });
 
