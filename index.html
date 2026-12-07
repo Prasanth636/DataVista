@@ -4,6 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>DataVista AI — Analytics Dashboard</title>
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%2338BDF8' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 3v18h18'/%3E%3Cpath d='M18.7 8 12 14.7l-3.5-3.5L3 16.7'/%3E%3C/svg%3E">
 
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Sora:wght@500;600;700;800&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@500;600;700&display=swap" rel="stylesheet">
@@ -11,7 +12,7 @@
 <link rel="stylesheet" href="style.css">
 
 <script src="https://cdn.jsdelivr.net/npm/papaparse@5.4.1/papaparse.min.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.8.2/jspdf.plugin.autotable.min.js"></script>
 </head>
@@ -200,11 +201,11 @@
     <div class="stat accent-cyan"><h3 id="max">0</h3><p>Maximum</p></div>
     <div class="stat accent-violet"><h3 id="range">0</h3><p>Range</p></div>
     <div class="stat accent-amber"><h3 id="sum">0</h3><p>Sum</p></div>
-    <div class="stat accent-rose"><h3 id="average">0</h3><p>Average</p></div>
+    <div class="stat accent-rose"><h3 id="sampleCount">0</h3><p>Valid Values</p></div>
     <div class="stat accent-cyan"><h3 id="stddev">0</h3><p>Std. Deviation</p></div>
     <div class="stat accent-violet"><h3 id="variance">0</h3><p>Variance</p></div>
-    <div class="stat accent-amber"><h3 id="numericColumns">0</h3><p>Numeric Columns</p></div>
-    <div class="stat accent-rose"><h3 id="missingValues">0</h3><p>Missing Values</p></div>
+    <div class="stat accent-amber"><h3 id="numericColumns">0</h3><p>Numeric Cols (Dataset)</p></div>
+    <div class="stat accent-rose"><h3 id="missingValues">0</h3><p>Missing (Dataset)</p></div>
     <div class="stat accent-cyan"><h3 id="uniqueValues">0</h3><p>Unique Values</p></div>
   </div>
 </section>
@@ -222,11 +223,13 @@
       <button class="primary" id="downloadPdfBtn" disabled>Download PDF Report</button>
     </div>
   </div>
+</section>
+
 <section class="dashboard" id="about">
 
 <h2>About DataVista AI</h2>
 
-<p style="text-align:center;max-width:850px;margin:auto;line-height:1.8;">
+<p>
 
 DataVista AI is a web-based data analytics platform that helps users analyze CSV datasets quickly and easily. Users can upload datasets, preview data in a table, calculate important statistics such as mean and median, identify missing values, and visualize data using interactive charts. The platform provides a simple, fast, and user-friendly interface, making data analysis accessible without requiring any software installation or programming knowledge.
 

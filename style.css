@@ -46,6 +46,8 @@ body.light-mode{
 
 html{ scroll-behavior:smooth; }
 
+section[id]{ scroll-margin-top:88px; }
+
 body{
   background:var(--bg-gradient);
   color:var(--text-primary);
@@ -127,6 +129,12 @@ nav ul li a:hover{ color:var(--accent-cyan); opacity:1; }
   text-align:center;
   position:relative;
   overflow:hidden;
+}
+
+.hero.drag-active{
+  outline:2px dashed var(--accent-cyan);
+  outline-offset:-12px;
+  background:rgba(56,189,248,.06);
 }
 
 .hero-bars{
@@ -392,6 +400,7 @@ thead th{
   font-size:13px;
   z-index:2;
 }
+thead th:hover{ filter:brightness(1.08); }
 thead th .sort-arrow{ margin-left:6px; font-size:11px; opacity:.85; }
 
 td{
@@ -400,6 +409,9 @@ td{
   font-size:13.5px;
   font-family:'JetBrains Mono',monospace;
   white-space:nowrap;
+  max-width:280px;
+  overflow:hidden;
+  text-overflow:ellipsis;
 }
 
 tbody tr:hover{ background:rgba(56,189,248,.06); }
@@ -458,7 +470,14 @@ tbody tr:hover{ background:rgba(56,189,248,.06); }
 .report-buttons{ display:flex; flex-wrap:wrap; justify-content:center; gap:12px; }
 
 /* ---------------- About / Footer ---------------- */
-#about p{ color:var(--text-muted); font-size:16px; }
+#about p{
+  color:var(--text-muted);
+  font-size:16px;
+  text-align:center;
+  max-width:850px;
+  margin:0 auto;
+  line-height:1.8;
+}
 
 footer{
   text-align:center;
@@ -537,9 +556,13 @@ footer{
   .hero p{ font-size:15px; }
   .features{ grid-template-columns:1fr; }
   .stats, .stats-grid-13{ grid-template-columns:1fr; }
-  button{ width:100%; justify-content:center; }
-  .buttons{ display:flex; flex-direction:column; align-items:center; }
+  .buttons{ display:flex; flex-direction:column; align-items:stretch; gap:10px; }
+  .buttons button{ width:100%; margin:0; justify-content:center; }
   .chart-canvas-wrapper{ height:300px; }
   .toolbar{ flex-direction:column; align-items:stretch; }
-  .report-buttons button{ width:100%; }
+  .toolbar .ghost-btn{ width:100%; margin:0; justify-content:center; }
+  .pagination{ flex-wrap:wrap; gap:10px; }
+  .pagination button{ width:auto; margin:0; }
+  .report-buttons{ flex-direction:column; }
+  .report-buttons button{ width:100%; margin:0; justify-content:center; }
 }

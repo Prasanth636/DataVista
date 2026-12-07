@@ -64,7 +64,49 @@ function triggerDownload(blob, filename){
   document.body.appendChild(a);
   a.click();
   document.body.removeChild(a);
-  URL.revokeObjectURL(url);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function parseNumericValue(raw){
+  if(typeof raw === 'number') return Number.isFinite(raw) ? raw : null;
+  if(raw === null || raw === undefined || typeof raw === 'boolean') return null;
+  const s = String(raw).trim();
+  if(!s) return null;
+  const cleaned = s.replace(/[$€£¥₹,\s]/g, '').replace(/%$/, '');
+  if(!/^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/.test(cleaned)) return null;
+  const n = Number(cleaned);
+  return Number.isFinite(n) ? n : null;
+}
+
+function parseDateValue(raw){
+  if(raw === null || raw === undefined || typeof raw === 'number' || typeof raw === 'boolean') return null;
+  const s = String(raw).trim();
+  if(!s || parseNumericValue(s) !== null) return null;
+  const isDateShape =
+    /^\d{4}[-/]\d{1,2}[-/]\d{1,2}(?:[T\s].*)?$/.test(s) ||
+    /^\d{1,2}[-/]\d{1,2}[-/]\d{2,4}(?:[T\s].*)?$/.test(s) ||
+    /^(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\s+\d{1,2},?\s+\d{2,4}/i.test(s) ||
+    /^\d{1,2}[-\s]+(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*[-\s,]+\d{2,4}/i.test(s);
+  if(!isDateShape) return null;
+
+  const isoDateOnly = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
+  if(isoDateOnly){
+    const y = Number(isoDateOnly[1]), m = Number(isoDateOnly[2]), d = Number(isoDateOnly[3]);
+    const dt = new Date(y, m - 1, d);
+    if(dt.getFullYear() === y && dt.getMonth() === m - 1 && dt.getDate() === d) return dt.getTime();
+    return null;
+  }
+
+  const t = Date.parse(s);
+  return isNaN(t) ? null : t;
+}
+
+function parseDateInputBoundary(yyyyMmDd, isEndOfDay){
+  if(!yyyyMmDd) return null;
+  const parts = yyyyMmDd.split('-').map(Number);
+  if(parts.length !== 3 || parts.some(isNaN)) return null;
+  const [y, m, d] = parts;
+  return new Date(y, m - 1, d, isEndOfDay ? 23 : 0, isEndOfDay ? 59 : 0, isEndOfDay ? 59 : 0, isEndOfDay ? 999 : 0).getTime();
 }
 
 /* ---------------- Toasts & Loading ---------------- */
@@ -103,6 +145,7 @@ function applyTheme(mode){
 function toggleTheme(){
   const isLight = document.body.classList.contains('light-mode');
   applyTheme(isLight ? 'dark' : 'light');
+  if(chartInstance) updateChart();
 }
 
 /* ---------------- Column detection ---------------- */
@@ -114,7 +157,7 @@ function detectNumericHeaders(data, headers){
       const v = data[i][h];
       if(v === '' || v == null) continue;
       total++;
-      if(!isNaN(parseFloat(v)) && isFinite(v)) numericCount++;
+      if(parseNumericValue(v) !== null) numericCount++;
     }
     return total > 0 && (numericCount / total) > 0.6;
   });
@@ -129,7 +172,7 @@ function detectDateHeader(data, headers, numericHeaders){
       const v = data[i][h];
       if(v === '' || v == null) continue;
       total++;
-      if(!isNaN(Date.parse(v))) hits++;
+      if(parseDateValue(v) !== null) hits++;
     }
     if(total > 0 && (hits / total) > 0.7) return h;
   }
@@ -178,20 +221,25 @@ function handleFile(file){
     return;
   }
 
+  if(typeof Papa === 'undefined'){
+    showToast('CSV parser library failed to load. Please refresh and try again.', 'error');
+    return;
+  }
+
   showLoading('Parsing dataset…');
 
   Papa.parse(file, {
     header: true,
-    skipEmptyLines: true,
+    skipEmptyLines: 'greedy',
     complete: function(results){
       hideLoading();
 
       if(results.errors && results.errors.length > 0){
-        showToast(`Parsed with ${results.errors.length} row issue(s) — showing what could be read.`, 'error');
+        showToast(`Parsed with ${results.errors.length} row issue(s) — malformed rows may be skipped.`, 'error');
       }
 
-      const data = results.data;
-      const headers = results.meta.fields || [];
+      const headers = (results.meta.fields || []).filter(Boolean);
+      const data = (results.data || []).filter(row => headers.some(h => row[h] !== '' && row[h] != null));
 
       if(data.length === 0 || headers.length === 0){
         showToast('That CSV appears to be empty or unreadable.', 'error');
@@ -220,6 +268,7 @@ function loadDataset(data, headers, fileName){
   state.sortColumn = null;
   state.sortDirection = 'asc';
   state.currentPage = 1;
+  state.rowsPerPage = parseInt(document.getElementById('rowsPerPage').value, 10) || 25;
   state.searchTerm = '';
   document.getElementById('tableSearch').value = '';
   state.columnFilters = {};
@@ -323,11 +372,13 @@ function applyFilters(){
   });
 
   if(state.dateColumn && (state.dateFilter.from || state.dateFilter.to)){
+    const fromMs = parseDateInputBoundary(state.dateFilter.from, false);
+    const toMs = parseDateInputBoundary(state.dateFilter.to, true);
     result = result.filter(r => {
-      const t = Date.parse(r[state.dateColumn]);
-      if(isNaN(t)) return false;
-      if(state.dateFilter.from && t < Date.parse(state.dateFilter.from)) return false;
-      if(state.dateFilter.to && t > Date.parse(state.dateFilter.to)) return false;
+      const t = parseDateValue(r[state.dateColumn]);
+      if(t === null) return false;
+      if(fromMs !== null && t < fromMs) return false;
+      if(toMs !== null && t > toMs) return false;
       return true;
     });
   }
@@ -351,15 +402,21 @@ function applySort(){
   const dir = state.sortDirection === 'asc' ? 1 : -1;
 
   state.sortedData = [...state.filteredData].sort((a, b) => {
-    let va = a[col], vb = b[col];
+    const rawA = a[col], rawB = b[col];
     if(isNumeric){
-      va = parseFloat(va); vb = parseFloat(vb);
-      if(isNaN(va)) va = -Infinity;
-      if(isNaN(vb)) vb = -Infinity;
+      const va = parseNumericValue(rawA), vb = parseNumericValue(rawB);
+      if(va === null && vb === null){
+        return String(rawA ?? '').localeCompare(String(rawB ?? '')) * dir;
+      }
+      if(va === null) return 1;
+      if(vb === null) return -1;
       return (va - vb) * dir;
     }
-    va = String(va ?? ''); vb = String(vb ?? '');
-    return va.localeCompare(vb) * dir;
+    const sa = String(rawA ?? ''), sb = String(rawB ?? '');
+    if(!sa && !sb) return 0;
+    if(!sa) return 1;
+    if(!sb) return -1;
+    return sa.localeCompare(sb) * dir;
   });
 }
 
@@ -386,10 +443,12 @@ function renderTable(){
   pagination.classList.remove('hidden');
 
   theadRow.innerHTML = state.headers.map(h => {
-    const arrow = state.sortColumn === h
+    const isSorted = state.sortColumn === h;
+    const ariaSort = isSorted ? (state.sortDirection === 'asc' ? 'ascending' : 'descending') : 'none';
+    const arrow = isSorted
       ? `<span class="sort-arrow">${state.sortDirection === 'asc' ? '▲' : '▼'}</span>`
       : '';
-    return `<th data-col="${escapeHtml(h)}">${escapeHtml(h)}${arrow}</th>`;
+    return `<th data-col="${escapeHtml(h)}" scope="col" aria-sort="${ariaSort}" title="Click to sort by ${escapeHtml(h)}">${escapeHtml(h)}${arrow}</th>`;
   }).join('');
 
   const totalRows = state.sortedData.length;
@@ -401,7 +460,10 @@ function renderTable(){
   const frag = document.createDocumentFragment();
   pageRows.forEach(row => {
     const tr = document.createElement('tr');
-    tr.innerHTML = state.headers.map(h => `<td>${escapeHtml(row[h] ?? '')}</td>`).join('');
+    tr.innerHTML = state.headers.map(h => {
+      const val = escapeHtml(row[h] ?? '');
+      return `<td title="${val}">${val}</td>`;
+    }).join('');
     frag.appendChild(tr);
   });
   tbody.innerHTML = '';
@@ -414,7 +476,7 @@ function renderTable(){
 
 /* ---------------- Analytics ---------------- */
 function computeColumnStats(data, col){
-  const numeric = data.map(r => parseFloat(r[col])).filter(v => !isNaN(v));
+  const numeric = data.map(r => parseNumericValue(r[col])).filter(v => v !== null);
   if(numeric.length === 0) return null;
 
   const sum = numeric.reduce((a, b) => a + b, 0);
@@ -426,10 +488,17 @@ function computeColumnStats(data, col){
 
   const freq = new Map();
   numeric.forEach(v => freq.set(v, (freq.get(v) || 0) + 1));
-  let mode = numeric[0], modeCount = 0;
-  freq.forEach((count, val) => {
-    if(count > modeCount || (count === modeCount && val < mode)){ mode = val; modeCount = count; }
-  });
+  let maxFreq = 0;
+  freq.forEach(count => { if(count > maxFreq) maxFreq = count; });
+  let modeDisplay = 'No mode';
+  if(maxFreq > 1){
+    const modes = [];
+    freq.forEach((count, val) => { if(count === maxFreq) modes.push(val); });
+    modes.sort((a, b) => a - b);
+    modeDisplay = modes.length > 2
+      ? `${formatNumber(modes[0])}, ${formatNumber(modes[1])} (+${modes.length - 2})`
+      : modes.map(formatNumber).join(', ');
+  }
 
   const min = sorted[0];
   const max = sorted[sorted.length - 1];
@@ -438,7 +507,7 @@ function computeColumnStats(data, col){
   const stddev = Math.sqrt(variance);
   const uniqueValues = new Set(numeric).size;
 
-  return { mean, median, mode, min, max, range, sum, average: mean, stddev, variance, uniqueValues };
+  return { mean, median, modeDisplay, min, max, range, sum, count: numeric.length, stddev, variance, uniqueValues };
 }
 
 function computeDatasetWideStats(data){
@@ -456,7 +525,7 @@ function updateAnalytics(){
   setText('numericColumns', wide.numericColumns);
   setText('missingValues', wide.missingValues.toLocaleString());
 
-  const fields = ['mean','median','mode','min','max','range','sum','average','stddev','variance','uniqueValues'];
+  const fields = ['mean','median','mode','min','max','range','sum','sampleCount','stddev','variance','uniqueValues'];
 
   if(!state.chartColumn){
     fields.forEach(id => setText(id, '—'));
@@ -471,25 +540,83 @@ function updateAnalytics(){
 
   setText('mean', formatNumber(stats.mean));
   setText('median', formatNumber(stats.median));
-  setText('mode', formatNumber(stats.mode));
+  setText('mode', stats.modeDisplay);
   setText('min', formatNumber(stats.min));
   setText('max', formatNumber(stats.max));
   setText('range', formatNumber(stats.range));
   setText('sum', formatNumber(stats.sum));
-  setText('average', formatNumber(stats.average));
+  setText('sampleCount', stats.count.toLocaleString());
   setText('stddev', formatNumber(stats.stddev));
   setText('variance', formatNumber(stats.variance));
   setText('uniqueValues', stats.uniqueValues.toLocaleString());
 }
 
 /* ---------------- Chart ---------------- */
-function getChartSourceRows(){
+function getChartSeries(type, labelCol, chartCol){
   const rows = state.filteredData;
-  if(rows.length <= 50) return { rows, sampled: false };
+  if(type === 'scatter'){
+    const sampled = rows.length <= 150 ? rows : rows.filter((_, i) => i % Math.ceil(rows.length / 150) === 0);
+    return {
+      rows: sampled,
+      labels: [],
+      values: sampled.map(r => parseNumericValue(r[chartCol])),
+      note: rows.length > 150 ? `Showing ${sampled.length} sampled points out of ${rows.length.toLocaleString()} rows.` : ''
+    };
+  }
+
+  // Group and sum duplicate labels when labelCol is categorical/repeated
+  const grouped = new Map();
+  let hasNumericValues = false;
+  rows.forEach((r, i) => {
+    const rawLabel = labelCol ? r[labelCol] : `Row ${i + 1}`;
+    const label = (rawLabel === '' || rawLabel == null) ? `Row ${i + 1}` : String(rawLabel);
+    const val = parseNumericValue(r[chartCol]);
+    if(val !== null) hasNumericValues = true;
+    const entry = grouped.get(label) || { sum: 0, count: 0 };
+    if(val !== null){
+      entry.sum += val;
+      entry.count++;
+    }
+    grouped.set(label, entry);
+  });
+
+  if(grouped.size < rows.length && grouped.size <= 50 && hasNumericValues){
+    const labels = Array.from(grouped.keys());
+    const values = labels.map(k => {
+      const e = grouped.get(k);
+      return e.count > 0 ? e.sum : null;
+    });
+    return {
+      rows,
+      labels,
+      values,
+      note: `Aggregated (summed) across ${labels.length} unique "${labelCol || 'Row'}" groups from ${rows.length.toLocaleString()} rows.`
+    };
+  }
+
+  if(rows.length <= 50){
+    const labels = rows.map((r, i) => {
+      const raw = labelCol ? r[labelCol] : '';
+      return (raw === '' || raw == null) ? `Row ${i + 1}` : String(raw);
+    });
+    const values = rows.map(r => parseNumericValue(r[chartCol]));
+    return { rows, labels, values, note: '' };
+  }
+
   const stride = Math.ceil(rows.length / 50);
   const sampled = [];
   for(let i = 0; i < rows.length; i += stride) sampled.push(rows[i]);
-  return { rows: sampled, sampled: true };
+  const labels = sampled.map((r, i) => {
+    const raw = labelCol ? r[labelCol] : '';
+    return (raw === '' || raw == null) ? `Row ${i * stride + 1}` : String(raw);
+  });
+  const values = sampled.map(r => parseNumericValue(r[chartCol]));
+  return {
+    rows: sampled,
+    labels,
+    values,
+    note: `Showing a sampled view of ${sampled.length} of ${rows.length.toLocaleString()} rows for readability.`
+  };
 }
 
 function buildChartConfig(type, labels, values, rows, labelCol){
@@ -500,32 +627,64 @@ function buildChartConfig(type, labels, values, rows, labelCol){
   const actualType = isHBar ? 'bar' : type;
   const valueScaleKey = isHBar ? 'x' : 'y';
 
+  const isLight = document.body.classList.contains('light-mode');
+  const tickColor = isLight ? '#475569' : '#94A3B8';
+  const gridColor = isLight ? 'rgba(15,23,42,0.08)' : 'rgba(148,163,184,0.14)';
+  const surfaceBorder = isLight ? '#FFFFFF' : '#131B2E';
+
   let datasets;
+  let scatterUsesRowIndex = false;
   if(isScatter){
-    const points = rows.map((r, i) => {
-      const xv = parseFloat(r[labelCol]);
-      return { x: isNaN(xv) ? i : xv, y: values[i] };
+    const points = [];
+    rows.forEach((r, i) => {
+      const yv = values[i];
+      if(yv === null) return;
+      const xv = parseNumericValue(r[labelCol]);
+      if(xv === null) scatterUsesRowIndex = true;
+      points.push({ x: xv === null ? i + 1 : xv, y: yv });
     });
-    datasets = [{ label: state.chartColumn, data: points, backgroundColor: palette[0], borderColor: palette[0] }];
+    datasets = [{ label: state.chartColumn, data: points, backgroundColor: palette[0], borderColor: palette[0], pointRadius: 4 }];
   } else {
+    const sliceColors = labels.map((_, i) => palette[i % palette.length]);
     datasets = [{
       label: state.chartColumn,
       data: values,
-      backgroundColor: isCircular ? palette : (isRadar ? 'rgba(139,92,246,0.28)' : palette[0]),
-      borderColor: isRadar ? palette[1] : (type === 'line' ? palette[0] : '#ffffff'),
-      borderWidth: isRadar ? 2 : 1,
+      backgroundColor: isCircular ? sliceColors : (isRadar ? 'rgba(139,92,246,0.28)' : palette[0]),
+      borderColor: isRadar ? palette[1] : (type === 'line' ? palette[0] : surfaceBorder),
+      borderWidth: isRadar ? 2 : (isCircular ? 2 : 1),
       fill: (type === 'line' || isRadar),
+      spanGaps: type === 'line',
       tension: 0.35,
       pointBackgroundColor: palette[0]
     }];
   }
 
   const scales = {};
-  if(!isCircular && !isRadar){
-    scales[valueScaleKey] = { beginAtZero: !isScatter };
-    if(isScatter){
-      scales.x = { title: { display: true, text: labelCol || 'X' } };
-    }
+  if(isRadar){
+    scales.r = {
+      ticks: { color: tickColor, backdropColor: 'transparent' },
+      grid: { color: gridColor },
+      angleLines: { color: gridColor },
+      pointLabels: { color: tickColor }
+    };
+  } else if(!isCircular){
+    const otherAxis = isHBar ? 'y' : 'x';
+    scales[valueScaleKey] = {
+      beginAtZero: !isScatter,
+      ticks: { color: tickColor },
+      grid: { color: gridColor }
+    };
+    scales[otherAxis] = {
+      ticks: { color: tickColor },
+      grid: { color: gridColor },
+      ...(isScatter ? {
+        title: {
+          display: true,
+          text: scatterUsesRowIndex ? `Row Index (${labelCol || 'X'} is non-numeric)` : (labelCol || 'X'),
+          color: tickColor
+        }
+      } : {})
+    };
   }
 
   return {
@@ -535,7 +694,12 @@ function buildChartConfig(type, labels, values, rows, labelCol){
       responsive: true,
       maintainAspectRatio: false,
       indexAxis: isHBar ? 'y' : 'x',
-      plugins: { legend: { display: isCircular || isRadar } },
+      plugins: {
+        legend: {
+          display: isCircular || isRadar,
+          labels: { color: tickColor }
+        }
+      },
       scales
     }
   };
@@ -546,10 +710,21 @@ function updateChart(){
   const emptyState = document.getElementById('chartEmptyState');
   const sampleNote = document.getElementById('chartSampleNote');
 
+  if(typeof Chart === 'undefined'){
+    if(chartInstance){ chartInstance.destroy(); chartInstance = null; }
+    canvas.classList.add('hidden');
+    emptyState.classList.remove('hidden');
+    emptyState.textContent = 'Chart library failed to load. Please refresh the page.';
+    sampleNote.classList.add('hidden');
+    setText('charts', '0');
+    return;
+  }
+
   if(!state.chartColumn || state.filteredData.length === 0){
     if(chartInstance){ chartInstance.destroy(); chartInstance = null; }
     canvas.classList.add('hidden');
     emptyState.classList.remove('hidden');
+    emptyState.textContent = 'Upload a dataset with at least one numeric column to see a chart.';
     sampleNote.classList.add('hidden');
     setText('charts', '0');
     return;
@@ -558,20 +733,11 @@ function updateChart(){
   canvas.classList.remove('hidden');
   emptyState.classList.add('hidden');
 
-  const { rows, sampled } = getChartSourceRows();
-  sampleNote.classList.toggle('hidden', !sampled);
-  if(sampled){
-    sampleNote.textContent = `Showing a sampled view of ${rows.length} of ${state.filteredData.length.toLocaleString()} rows for readability.`;
-  }
+  const { rows, labels, values, note } = getChartSeries(state.chartType, state.labelColumn, state.chartColumn);
+  sampleNote.classList.toggle('hidden', !note);
+  if(note) sampleNote.textContent = note;
 
-  const values = rows.map(r => {
-    const v = parseFloat(r[state.chartColumn]);
-    return isNaN(v) ? 0 : v;
-  });
-  const labelCol = state.labelColumn;
-  const labels = rows.map((r, i) => labelCol ? String(r[labelCol] ?? `Row ${i + 1}`) : `Row ${i + 1}`);
-
-  const config = buildChartConfig(state.chartType, labels, values, rows, labelCol);
+  const config = buildChartConfig(state.chartType, labels, values, rows, state.labelColumn);
 
   if(chartInstance) chartInstance.destroy();
   chartInstance = new Chart(canvas, config);
@@ -596,31 +762,36 @@ function updateAiSummary(){
   }
 
   const numeric = state.numericHeaders;
-  const salesCol = numeric.find(h => /sales|revenue|amount|total/i.test(h)) || detectDefaultChartColumn(numeric);
-  const profitCol = numeric.find(h => /profit|margin/i.test(h))
-    || numeric.find(h => h !== salesCol && !/(^id$|_id$|id$|row|index)/i.test(h))
-    || salesCol;
+  const primaryCol = state.chartColumn || detectDefaultChartColumn(numeric);
+  const secondaryCol = numeric.find(h => h !== primaryCol && /profit|margin|sales|revenue|amount|total/i.test(h))
+    || numeric.find(h => h !== primaryCol && !/(^id$|_id$|id$|row|index)/i.test(h))
+    || null;
   const catCol = state.categoricalHeaders.find(h => /category|segment|region|state|type/i.test(h)) || state.categoricalHeaders[0];
 
-  const salesStats = computeColumnStats(rows, salesCol);
-  const profitStats = computeColumnStats(rows, profitCol);
+  const primaryStats = computeColumnStats(rows, primaryCol);
+  const secondaryStats = secondaryCol ? computeColumnStats(rows, secondaryCol) : null;
   const wide = computeDatasetWideStats(rows);
 
-  let sentence = `The dataset contains ${rows.length.toLocaleString()} rows and ${state.headers.length} columns.`;
-  if(salesStats) sentence += ` ${salesCol} has an average of ${formatNumber(salesStats.mean)}.`;
-  if(profitStats && profitCol !== salesCol) sentence += ` ${profitCol} ranges from ${formatNumber(profitStats.min)} to ${formatNumber(profitStats.max)}.`;
-  sentence += ` There are ${wide.missingValues.toLocaleString()} missing values.`;
+  let sentence = `The filtered view contains ${rows.length.toLocaleString()} rows and ${state.headers.length} columns.`;
+  if(primaryStats){
+    sentence += ` ${primaryCol} averages ${formatNumber(primaryStats.mean)} (median ${formatNumber(primaryStats.median)}, total ${formatNumber(primaryStats.sum)}).`;
+  }
+  if(secondaryStats){
+    sentence += ` ${secondaryCol} ranges from ${formatNumber(secondaryStats.min)} to ${formatNumber(secondaryStats.max)}.`;
+  }
+  sentence += ` Across the dataset, there are ${wide.missingValues.toLocaleString()} missing cell value(s).`;
 
-  if(catCol && salesStats){
+  if(catCol && primaryStats){
     const totals = new Map();
     rows.forEach(r => {
-      const key = String(r[catCol] ?? 'Unknown');
-      const v = parseFloat(r[salesCol]);
-      totals.set(key, (totals.get(key) || 0) + (isNaN(v) ? 0 : v));
+      const rawCat = r[catCol];
+      const key = (rawCat === '' || rawCat == null) ? 'Unknown' : String(rawCat);
+      const v = parseNumericValue(r[primaryCol]);
+      if(v !== null) totals.set(key, (totals.get(key) || 0) + v);
     });
     let topKey = null, topVal = -Infinity;
     totals.forEach((v, k) => { if(v > topVal){ topVal = v; topKey = k; } });
-    if(topKey) sentence += ` The highest ${catCol.toLowerCase()} by ${salesCol.toLowerCase()} is ${topKey}.`;
+    if(topKey !== null) sentence += ` Top ${catCol.toLowerCase()} by ${primaryCol.toLowerCase()} is ${topKey} (${formatNumber(topVal)}).`;
   }
 
   el.textContent = sentence;
@@ -645,52 +816,81 @@ function registerReport(){
 }
 
 function downloadCsv(){
-  if(state.filteredData.length === 0){ showToast('No data to export.', 'error'); return; }
-  const csv = Papa.unparse(state.filteredData);
-  triggerDownload(new Blob([csv], { type: 'text/csv' }), 'datavista-export.csv');
+  if(typeof Papa === 'undefined'){ showToast('CSV library failed to load.', 'error'); return; }
+  if(state.sortedData.length === 0){ showToast('No data to export.', 'error'); return; }
+  const csv = '\uFEFF' + Papa.unparse(state.sortedData);
+  triggerDownload(new Blob([csv], { type: 'text/csv;charset=utf-8;' }), 'datavista-export.csv');
   registerReport();
   showToast('CSV downloaded.', 'success');
 }
 
+function getChartImageWithBackground(bgColor){
+  const src = chartInstance.canvas;
+  const exportCanvas = document.createElement('canvas');
+  exportCanvas.width = src.width;
+  exportCanvas.height = src.height;
+  const ctx = exportCanvas.getContext('2d');
+  ctx.fillStyle = bgColor;
+  ctx.fillRect(0, 0, exportCanvas.width, exportCanvas.height);
+  ctx.drawImage(src, 0, 0);
+  return exportCanvas.toDataURL('image/png');
+}
+
 function downloadChartPng(){
   if(!chartInstance){ showToast('No chart to export yet.', 'error'); return; }
-  const url = chartInstance.toBase64Image();
+  const isLight = document.body.classList.contains('light-mode');
+  const url = getChartImageWithBackground(isLight ? '#FFFFFF' : '#131B2E');
   const a = document.createElement('a');
   a.href = url;
   a.download = 'datavista-chart.png';
+  document.body.appendChild(a);
   a.click();
+  document.body.removeChild(a);
   registerReport();
   showToast('Chart image downloaded.', 'success');
 }
 
+function toPdfSafeText(str){
+  return String(str ?? '').replace(/[^\x20-\x7E\xA0-\xFF\u2013\u2014]/g, '');
+}
+
 function downloadPdfReport(){
+  if(!window.jspdf || !window.jspdf.jsPDF){
+    showToast('PDF library failed to load. Please refresh and try again.', 'error');
+    return;
+  }
   if(state.filteredData.length === 0){ showToast('Upload data before generating a report.', 'error'); return; }
 
   const { jsPDF } = window.jspdf;
   const doc = new jsPDF();
+  if(typeof doc.autoTable !== 'function'){
+    showToast('PDF table plugin failed to load.', 'error');
+    return;
+  }
 
   doc.setFontSize(18);
-  doc.text('DataVista AI — Analytics Report', 14, 18);
+  doc.setTextColor(15, 23, 42);
+  doc.text('DataVista AI - Analytics Report', 14, 18);
   doc.setFontSize(10);
-  doc.setTextColor(120);
-  doc.text(`Generated ${new Date().toLocaleString()}`, 14, 25);
+  doc.setTextColor(100);
+  doc.text(toPdfSafeText(`Generated ${new Date().toLocaleString()}`), 14, 25);
 
   doc.setFontSize(11);
   doc.setTextColor(30);
-  const summary = document.getElementById('aiSummaryText').textContent;
+  const summary = toPdfSafeText(document.getElementById('aiSummaryText').textContent);
   const summaryLines = doc.splitTextToSize(summary, 180);
-  doc.text(summaryLines, 14, 35);
+  doc.text(summaryLines, 14, 34);
 
   const statsRows = [
     ['Mean', getText('mean')], ['Median', getText('median')], ['Mode', getText('mode')],
     ['Minimum', getText('min')], ['Maximum', getText('max')], ['Range', getText('range')],
-    ['Sum', getText('sum')], ['Average', getText('average')], ['Std. Deviation', getText('stddev')],
-    ['Variance', getText('variance')], ['Numeric Columns', getText('numericColumns')],
-    ['Missing Values', getText('missingValues')], ['Unique Values', getText('uniqueValues')]
-  ];
+    ['Sum', getText('sum')], ['Valid Values', getText('sampleCount')], ['Std. Deviation', getText('stddev')],
+    ['Variance', getText('variance')], ['Numeric Cols (Dataset)', getText('numericColumns')],
+    ['Missing (Dataset)', getText('missingValues')], ['Unique Values', getText('uniqueValues')]
+  ].map(([k, v]) => [k, toPdfSafeText(v)]);
 
   doc.autoTable({
-    startY: 35 + summaryLines.length * 6 + 6,
+    startY: 34 + summaryLines.length * 5.2 + 6,
     head: [['Metric', 'Value']],
     body: statsRows,
     theme: 'grid',
@@ -698,10 +898,28 @@ function downloadPdfReport(){
   });
 
   if(chartInstance){
-    const imgData = chartInstance.toBase64Image();
-    const finalY = doc.lastAutoTable.finalY + 10;
-    doc.text('Chart: ' + state.chartColumn, 14, finalY);
-    doc.addImage(imgData, 'PNG', 14, finalY + 5, 180, 90);
+    const isLight = document.body.classList.contains('light-mode');
+    const imgData = getChartImageWithBackground(isLight ? '#FFFFFF' : '#131B2E');
+    const canvas = chartInstance.canvas;
+    const ratio = canvas.width > 0 && canvas.height > 0 ? canvas.height / canvas.width : 0.5;
+    let imgW = 180;
+    let imgH = imgW * ratio;
+    if(imgH > 115){
+      imgH = 115;
+      imgW = imgH / ratio;
+    }
+
+    const pageHeight = doc.internal.pageSize.getHeight();
+    let headingY = doc.lastAutoTable.finalY + 12;
+    if(headingY + 6 + imgH > pageHeight - 14){
+      doc.addPage();
+      headingY = 20;
+    }
+
+    doc.setFontSize(11);
+    doc.setTextColor(30);
+    doc.text(toPdfSafeText(`Chart: ${state.chartColumn} (${state.chartType})`), 14, headingY);
+    doc.addImage(imgData, 'PNG', 14, headingY + 5, imgW, imgH);
   }
 
   doc.save('datavista-report.pdf');
@@ -728,11 +946,20 @@ function initApp(){
   csvFile.addEventListener('change', function(){ handleFile(this.files[0]); });
 
   const hero = document.querySelector('.hero');
-  hero.addEventListener('dragover', e => e.preventDefault());
-  hero.addEventListener('drop', e => {
+  document.addEventListener('dragover', e => {
     e.preventDefault();
+    hero.classList.add('drag-active');
+  });
+  document.addEventListener('dragleave', e => {
+    if(!e.relatedTarget) hero.classList.remove('drag-active');
+  });
+  document.addEventListener('drop', e => {
+    e.preventDefault();
+    hero.classList.remove('drag-active');
     if(e.dataTransfer.files && e.dataTransfer.files[0]) handleFile(e.dataTransfer.files[0]);
   });
+
+  state.rowsPerPage = parseInt(document.getElementById('rowsPerPage').value, 10) || 25;
 
   document.getElementById('themeToggle').addEventListener('click', toggleTheme);
 
